@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>아이콘 생성기</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            padding: 20px;
+            text-align: center;
+        }
+        canvas {
+            border: 1px solid #ccc;
+            margin: 10px;
+        }
+        button {
+            padding: 10px 20px;
+            font-size: 16px;
+            background-color: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 5px;
+        }
+        button:hover {
+            background-color: #45a049;
+        }
+    </style>
+</head>
+<body>
+    <h1>Bilingual Translator 아이콘 생성기</h1>
+    <p>아래 버튼을 클릭하여 각 크기의 아이콘을 다운로드하세요.</p>
+    
+    <div>
+        <canvas id="canvas16" width="16" height="16"></canvas>
+        <canvas id="canvas48" width="48" height="48"></canvas>
+        <canvas id="canvas128" width="128" height="128"></canvas>
+    </div>
+    
+    <div>
+        <button onclick="downloadIcon(16)">icon16.png 다운로드</button>
+        <button onclick="downloadIcon(48)">icon48.png 다운로드</button>
+        <button onclick="downloadIcon(128)">icon128.png 다운로드</button>
+    </div>
+
+    <script>
+        // 아이콘 그리기 함수
+        function drawIcon(size) {
+            const canvas = document.getElementById(`canvas${size}`);
+            const ctx = canvas.getContext('2d');
+            
+            // 배경 그라디언트
+            const gradient = ctx.createLinearGradient(0, 0, size, size);
+            gradient.addColorStop(0, '#4CAF50');
+            gradient.addColorStop(1, '#2196F3');
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, size, size);
+            
+            // 텍스트 설정
+            ctx.fillStyle = 'white';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            
+            // 크기에 따라 폰트 크기 조정
+            const fontSize = Math.floor(size * 0.5);
+            ctx.font = `bold ${fontSize}px Arial`;
+            
+            // "A→가" 텍스트 그리기
+            ctx.fillText('A→가', size / 2, size / 2);
+        }
+        
+        // 모든 크기의 아이콘 그리기
+        drawIcon(16);
+        drawIcon(48);
+        drawIcon(128);
+        
+        // 다운로드 함수
+        function downloadIcon(size) {
+            const canvas = document.getElementById(`canvas${size}`);
+            const link = document.createElement('a');
+            link.download = `icon${size}.png`;
+            link.href = canvas.toDataURL('image/png');
+            link.click();
+        }
+    </script>
+</body>
+</html>
