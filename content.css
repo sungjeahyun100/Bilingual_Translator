@@ -114,9 +114,13 @@
 .bilingual-translated .katex,
 .bilingual-translated .katex *,
 .bilingual-translated .MathJax,
-.bilingual-translated .MathJax * {
+.bilingual-translated .MathJax *,
+.bilingual-translated math,
+.bilingual-translated math * {
   display: inline !important;
   white-space: nowrap !important;
+  word-spacing: normal !important;
+  letter-spacing: normal !important;
 }
 
 /* 수식 내부 span들도 inline 유지 */
@@ -124,4 +128,26 @@
 .bilingual-translated span[class*="katex"],
 .bilingual-translated span[class*="MathJax"] {
   display: inline !important;
+  white-space: nowrap !important;
+}
+
+/* LaTeX 수식 인라인 표시 강제 */
+.bilingual-original math,
+.bilingual-translated math,
+.bilingual-original mjx-container,
+.bilingual-translated mjx-container,
+.bilingual-original .mwe-math-element,
+.bilingual-translated .mwe-math-element {
+  display: inline !important;
+  margin: 0 2px !important;
+  vertical-align: middle !important;
+}
+
+/* LaTeX 텍스트 기반 수식 스타일 */
+.bilingual-original .math-fallback,
+.bilingual-translated .math-fallback {
+  font-family: 'Times New Roman', serif;
+  font-style: italic;
+  display: inline;
+  margin: 0 1px;
 }

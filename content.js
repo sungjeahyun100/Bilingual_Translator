@@ -39,6 +39,105 @@ if (!window.MathJax) {
   mathJaxReady = true;
 }
 
+// LaTeX 위치 정보를 저장하는 함수들
+function extractLatexWithPositions(element) {
+  const latexPositions = [];
+  const textContent = element.textContent;
+  
+  // 원본 HTML에서 렌더링된 수식 요소들 찾기
+  const mathElements = element.querySelectorAll('.mwe-math-element, math, .katex');
+  
+  mathElements.forEach((mathEl, index) => {
+    const mathText = mathEl.textContent || mathEl.innerText;
+    const renderedHTML = mathEl.outerHTML;
+    
+    // textContent에서 해당 수식의 위치 찾기
+    const position = textContent.indexOf(mathText);
+    
+    if (position !== -1) {
+      latexPositions.push({
+        index: index,
+        position: position,
+        originalText: mathText,
+        renderedHTML: renderedHTML,
+        placeholder: `__LATEX_POS_${index}__`
+      });
+    }
+  });
+  
+  console.log(`LaTeX 위치 ${latexPositions.length}개 추출:`, latexPositions);
+  return latexPositions;
+}
+
+function replaceLatexWithPlaceholders(text, latexPositions) {
+  let result = text;
+  
+  // 뒤에서부터 교체 (위치 변화 방지)
+  for (let i = latexPositions.length - 1; i >= 0; i--) {
+    const latex = latexPositions[i];
+    result = result.replace(latex.originalText, latex.placeholder);
+  }
+  
+  return result;
+}
+
+function restoreLatexInTranslation(translatedText, latexPositions) {
+  let result = translatedText;
+  
+  latexPositions.forEach(latex => {
+    // 플레이스홀더를 렌더링된 HTML로 교체
+    // 번역기가 플레이스홀더 주변에 공백을 추가할 수 있으므로 이를 제거
+    const cleanPlaceholder = latex.placeholder.replace(/[^\w]/g, '\\$&');
+    const placeholderRegex = new RegExp(`\\s*${cleanPlaceholder}\\s*`, 'g');
+    result = result.replace(placeholderRegex, latex.renderedHTML);
+    
+    // 기본 교체도 시도 (안전망)
+    result = result.replace(latex.placeholder, latex.renderedHTML);
+  });
+  
+  // LaTeX 수식 주변의 불필요한 공백과 줄바꿈 정리
+  result = cleanLatexSpacing(result);
+  
+  return result;
+}
+
+// LaTeX 수식 주변의 불필요한 공백을 정리하는 유틸리티 함수
+function cleanLatexSpacing(text) {
+  let result = text;
+  
+  // MathML, KaTeX, MathJax 수식 태그 주변의 공백 정리
+  result = result.replace(/\s+(<(?:math|mjx-|span class="(?:mwe-math|katex))[^>]*>)/g, '$1');
+  result = result.replace(/(<\/(?:math|mjx-[^>]*|span)>)\s+/g, '$1');
+  
+  // LaTeX 인라인 수식 \(...\) 주변 공백 정리
+  result = result.replace(/\s+(\\\([^)]*\\\))\s+/g, ' $1 ');
+  result = result.replace(/(\\\([^)]*\\\))\s+/g, '$1 ');
+  result = result.replace(/\s+(\\\([^)]*\\\))/g, ' $1');
+  
+  // LaTeX 블록 수식 $$...$$ 주변 공백 정리
+  result = result.replace(/\s+(\$\$[^$]*\$\$)\s+/g, ' $1 ');
+  result = result.replace(/(\$\$[^$]*\$\$)\s+/g, '$1 ');
+  result = result.replace(/\s+(\$\$[^$]*\$\$)/g, ' $1');
+  
+  // 수식 내부의 과도한 공백 정리 (수식의 의미는 유지)
+  result = result.replace(/(\\\([^)]*)\s{2,}([^)]*\\\))/g, '$1 $2');
+  result = result.replace(/(\$\$[^$]*)\s{2,}([^$]*\$\$)/g, '$1 $2');
+  
+  return result;
+}
+
+// HTML을 순수 텍스트로 변환하는 유틸리티 함수
+function htmlToPlainText(html) {
+  if (!html) return '';
+  
+  // 임시 div 엘리먼트 생성
+  const tempDiv = document.createElement('div');
+  tempDiv.innerHTML = html;
+  
+  // textContent로 순수 텍스트 추출
+  return tempDiv.textContent || tempDiv.innerText || '';
+}
+
 // 메시지 리스너
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'translate') {
@@ -142,7 +241,7 @@ async function translatePage(targetLang, displayMode, translationUnit = 'paragra
 function getTranslatableElements(root) {
   const elements = [];
   // 블록 레벨 요소만 선택 (인라인 요소는 제외)
-  const selector = 'p, h1, h2, h3, h4, h5, h6, li, td, th, blockquote, figcaption, article, section';
+  const selector = 'p, h1, h2, h3, h4, h5, h6, li, td, th, div, blockquote, figcaption, article, section';
   
   const candidates = root.querySelectorAll(selector);
   
@@ -163,17 +262,18 @@ function getTranslatableElements(root) {
       continue;
     }
     
-    // 주석이나 코드 블록 관련 클래스 제외
+    // 주석이나 코드 블록 관련 클래스 제외 (단, block-math는 허용)
     const className = element.className || '';
     if (typeof className === 'string' && 
         (className.includes('comment') || 
          className.includes('code') || 
          className.includes('highlight') ||
          className.includes('syntax') ||
-         className.includes('math') ||
+         (className.includes('math') && !className.includes('block-math')) ||
          className.includes('latex') ||
          className.includes('katex') ||
          className.includes('mathjax'))) {
+      console.log(`코드/주석으로 판정하여 제외: ${element.textContent.substring(0, 50)}...`);
       continue;
     }
     
@@ -245,16 +345,6 @@ function isCodeOrComment(text) {
     return true;
   }
   if (/^\s*\[[\s\S]*,[\s\S]*\]\s*$/.test(text)) {
-    return true;
-  }
-  
-  // 코드 같은 특징 확인 (매우 많은 특수문자)
-  const specialCharCount = (text.match(/[{}();[\]<>]/g) || []).length;
-  const wordCount = text.split(/\s+/).filter(w => w.length > 0).length;
-  
-  // 특수문자가 단어 수의 50% 이상이면 코드로 간주 (30%에서 50%로 완화)
-  // 그리고 최소 5개 이상의 특수문자가 있어야 함
-  if (wordCount > 0 && specialCharCount >= 5 && specialCharCount / wordCount > 0.5) {
     return true;
   }
   
@@ -334,10 +424,9 @@ async function translateTextNodes(textNodes, targetLang, displayMode) {
   }
 }
 
-// 요소 전체를 하나로 번역 (문단 단위)
+// 요소 전체를 하나로 번역 (문단 단위) - LaTeX 위치 기억 시스템
 async function translateElementAsWhole(element, targetLang, displayMode) {
   const rawText = element.textContent.trim();
-  // 연속된 공백/줄바꿈을 하나의 공백으로 정리
   const text = rawText.replace(/\s+/g, ' ');
   
   if (!text || text.length === 0) return;
@@ -345,84 +434,104 @@ async function translateElementAsWhole(element, targetLang, displayMode) {
   console.log(`=== 문단 번역 시작 (${text.length}자) ===`);
   console.log(`원문: ${text.substring(0, 100)}...`);
   
-  const html = element.innerHTML.trim();
-  const hasHTML = html !== text && /<\w+/.test(html);
+  // LaTeX 위치 정보 추출
+  const latexPositions = extractLatexWithPositions(element);
   
-  // 새 로직: 문장 개수만 체크
-  const sentences = splitIntoSentences(text);
+  // LaTeX를 플레이스홀더로 교체한 텍스트로 번역
+  const textWithPlaceholders = replaceLatexWithPlaceholders(text, latexPositions);
+  
+  const sentences = splitIntoSentences(textWithPlaceholders);
   console.log(`문장 개수: ${sentences.length}개`);
   
   // 1개 문장: 통째로 번역
   if (sentences.length === 1) {
     console.log('단일 문장 -> 통째로 번역');
-    const trans = await translateTextWithLatexProtection(text, targetLang);
     
-    if (trans && trans !== text) {
-      if (hasHTML) {
-        // HTML 있으면 원본 HTML 유지, 번역문은 innerHTML
-        const wrap = document.createElement('div');
-        wrap.className = 'bilingual-sentence-pair';
-        const orig = document.createElement('div');
-        orig.className = 'bilingual-original';
-        orig.innerHTML = html;
-        const tran = document.createElement('div');
-        tran.className = 'bilingual-translated';
-        tran.innerHTML = trans;
-        wrap.append(orig, tran);
-        element.innerHTML = '';
-        element.appendChild(wrap);
-        
-        // 번역문의 <math> 태그를 MathJax로 렌더링
-        replaceMathTagsWithRendered(tran, orig);
-      } else {
-        // HTML 없으면 일반 표시
-        const translations = [{ original: text, translated: trans }];
-        applyElementTranslation(element, translations, displayMode);
-      }
+    const trans = await translateTextWithLatexProtection(textWithPlaceholders, targetLang);
+    console.log(`번역 결과: "${trans ? trans.substring(0, 50) + '...' : 'null'}"`);
+    
+    if (trans) {
+      // 번역된 텍스트에 LaTeX 복원
+      const restoredTranslation = restoreLatexInTranslation(trans, latexPositions);
+      
+      // 원본 HTML과 복원된 번역을 표시
+      const wrap = document.createElement('div');
+      wrap.className = 'bilingual-sentence-pair';
+      
+      const orig = document.createElement('div');
+      orig.className = 'bilingual-original';
+      orig.innerHTML = element.innerHTML;
+      
+      const tran = document.createElement('div');
+      tran.className = 'bilingual-translated';
+      // LaTeX 복원된 번역문에서 추가적인 공백 정리 후 순수 텍스트로 표시
+      const cleanedRestoredTranslation = cleanLatexSpacing(restoredTranslation);
+      const plainTextTranslation = htmlToPlainText(cleanedRestoredTranslation);
+      tran.textContent = plainTextTranslation;
+      
+      wrap.append(orig, tran);
+      element.innerHTML = '';
+      element.appendChild(wrap);
     }
     return;
   }
   
-  // 2개 이상 문장: 문장별로 번역
+  // 복수 문장: 문장별로 번역
   console.log('복수 문장 -> 문장별 번역');
-  const translations = [];
+  
+  const translatedSentences = [];
   
   for (let i = 0; i < sentences.length; i++) {
-    const sent = sentences[i].trim();
-    if (!sent) continue;
-    
-    console.log(`문장 ${i+1}/${sentences.length}: "${sent.substring(0, 50)}..." (${sent.length}자)`);
-    const trans = await translateTextWithLatexProtection(sent, targetLang);
-    
-    if (trans && trans !== sent) {
-      translations.push({ original: sent, translated: trans });
-      console.log(`번역 완료: "${trans.substring(0, 50)}..." (${trans.length}자)`);
-    } else {
-      console.log(`번역 실패 또는 동일`);
+    const sentence = sentences[i].trim();
+    if (sentence.length > 0) {
+      console.log(`문장 ${i + 1}/${sentences.length}: "${sentence.substring(0, 50)}..." (${sentence.length}자)`);
+      const trans = await translateText(sentence, targetLang);
+      
+      if (trans) {
+        // 각 문장별로 LaTeX 복원 (해당 문장에 포함된 LaTeX만)
+        const sentenceLatex = latexPositions.filter(latex => 
+          sentence.includes(latex.placeholder)
+        );
+        const restoredTrans = restoreLatexInTranslation(trans, sentenceLatex);
+        
+        // 원본 문장에서도 플레이스홀더를 LaTeX로 복원
+        const restoredOrig = restoreLatexInTranslation(sentence, sentenceLatex);
+        
+        translatedSentences.push({
+          original: restoredOrig,
+          translated: restoredTrans
+        });
+        
+        console.log(`번역 완료: "${restoredTrans.substring(0, 50)}..."`);
+      }
+      
+      await new Promise(resolve => setTimeout(resolve, 100));
     }
   }
   
-  if (translations.length > 0) {
-    if (hasHTML) {
-      // HTML 있으면 원본 HTML 유지, 번역문은 문장들을 합쳐서 표시
-      const wrap = document.createElement('div');
-      wrap.className = 'bilingual-sentence-pair';
-      const orig = document.createElement('div');
-      orig.className = 'bilingual-original';
-      orig.innerHTML = html;
-      const tran = document.createElement('div');
-      tran.className = 'bilingual-translated';
-      tran.innerHTML = translations.map(t => t.translated).join(' ');
-      wrap.append(orig, tran);
-      element.innerHTML = '';
-      element.appendChild(wrap);
-      
-      // 번역문의 <math> 태그를 MathJax로 렌더링
-      replaceMathTagsWithRendered(tran, orig);
-    } else {
-      // HTML 없으면 일반 문장별 표시
-      applyElementTranslation(element, translations, displayMode);
-    }
+  if (translatedSentences.length > 0) {
+    console.log(`✅ 번역 ${translatedSentences.length}개 완료, 표시 시작`);
+    
+    // HTML이 있는 케이스로 처리 (LaTeX가 포함되어 있으므로)
+    const wrap = document.createElement('div');
+    wrap.className = 'bilingual-sentence-pair';
+    
+    const orig = document.createElement('div');
+    orig.className = 'bilingual-original';
+    orig.innerHTML = element.innerHTML;
+    
+    const tran = document.createElement('div');
+    tran.className = 'bilingual-translated';
+    
+    // 모든 번역 문장을 합치기
+    const combinedTranslation = translatedSentences.map(t => t.translated).join(' ');
+    tran.innerHTML = combinedTranslation;
+    
+    wrap.append(orig, tran);
+    element.innerHTML = '';
+    element.appendChild(wrap);
+  } else {
+    console.log(`⚠️ 번역된 문장 없음`);
   }
 }
 
@@ -497,7 +606,18 @@ async function translateElementBySentences(element, targetLang, displayMode) {
     const trimmed = sentence.trim();
     if (trimmed.length > 0) {
       console.log(`문장별 번역 중 (${i + 1}/${sentences.length}): ${trimmed.substring(0, 50)}...`);
-      const translated = await translateText(trimmed, targetLang);
+      
+      // 긴 문장이나 LaTeX가 포함된 문장은 보호 번역 사용
+      const hasLatex = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]+?\$\$|<math[\s\S]*?<\/math>/gi.test(trimmed);
+      const isLongSentence = trimmed.length > 400;
+      
+      let translated;
+      if (hasLatex || isLongSentence) {
+        console.log(`  LaTeX 포함(${hasLatex}) 또는 긴 문장(${isLongSentence}), 보호 번역 사용`);
+        translated = await translateTextWithLatexProtection(trimmed, targetLang);
+      } else {
+        translated = await translateText(trimmed, targetLang);
+      }
       
       if (translated === trimmed) {
         console.warn(`번역 실패: ${trimmed.substring(0, 50)}...`);
@@ -521,6 +641,17 @@ async function translateElementBySentences(element, targetLang, displayMode) {
 function splitIntoSentences(text) {
   const sentences = [];
   let currentPos = 0;
+  
+  // 그리스 문자나 수학 기호가 많이 포함된 텍스트인지 확인
+  const greekMathCount = (text.match(/[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]|\\[a-zA-Z]+|(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]*|alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega/gi) || []).length;
+  const mathSymbolCount = (text.match(/[±×÷√∑∏∫∂∇∆∞≈≠≤≥∈∉⊂⊆⊃⊇∪∩∅∘⊕⊗⊙⟨⟩]|\|[^|]+\||[a-zA-Z]+[₀-₉₊₋₌₍₎]+|[a-zA-Z]+[⁰-⁹⁺⁻⁼⁽⁾]+/g) || []).length;
+  
+  const totalMathElements = greekMathCount + mathSymbolCount;
+  const isMathHeavy = totalMathElements > 5; // 수학 요소가 5개 이상이면 수학 중심 텍스트로 판단
+  
+  if (isMathHeavy) {
+    console.log(`수학 중심 텍스트 감지 (그리스 문자 ${greekMathCount}개, 수학 기호 ${mathSymbolCount}개), 보수적 문장 분리 적용`);
+  }
   
   // LaTeX 수식 위치 찾기
   const latexPatterns = [
@@ -550,6 +681,7 @@ function splitIntoSentences(text) {
   
   while ((match = sentenceEndRegex.exec(text)) !== null) {
     const endPos = match.index + match[0].length;
+    const currentLength = match.index;
     
     // LaTeX 수식 내부인지 확인
     const inLatex = latexPositions.some(pos => 
@@ -565,8 +697,18 @@ function splitIntoSentences(text) {
     
     if (match[0] === '.' && 
         beforeChar && /\d/.test(beforeChar) && 
-        afterChar && /\d/.test(afterChar)) {
+        afterChar && /\d/.test(afterChar) &&
+        currentLength < 5) {
       // 소수점이므로 건너뛰기
+      continue;
+    }
+
+    // 점문자 뒤가 공백인 경우 건너뛰기
+    if (match[0] === '.' && 
+        beforeChar && /\d/.test(beforeChar) && 
+        afterChar && /\s/.test(afterChar) &&
+        currentLength < 5) {
+      // 문단 제목이므로 건너뛰기
       continue;
     }
     
@@ -598,6 +740,14 @@ function splitIntoSentences(text) {
       continue;
     }
     
+    // 그리스 문자나 수학 기호 나열 패턴 확인
+    // 마침표 뒤에 그리스 문자, 수학 용어, 수학 기호가 오는 경우 문장을 분리하지 않음
+    const greekMathPattern = /^\s*(?:[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ±×÷√∑∏∫∂∇∆∞≈≠≤≥∈∉⊂⊆⊃⊇∪∩∅∘⊕⊗⊙⟨⟩]|(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]*|alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega|sin|cos|tan|log|exp|max|min|sum|prod|int|lim|절대값|분수|제곱근|모듈로|더하기|빼기|곱하기|나누기)\b/i;
+    if (match[0] === '.' && greekMathPattern.test(remaining)) {
+      // 그리스 문자나 수학 용어가 이어지므로 문장을 분리하지 않음
+      continue;
+    }
+    
     // 문장 끝 판별: 
     // 1. 텍스트가 끝났거나
     // 2. 공백 후 대문자로 시작 (실제 문장의 시작)
@@ -605,6 +755,19 @@ function splitIntoSentences(text) {
     const isFootnote = /^\s*\[\d+\]:\s*\d/.test(remaining);
     
     if (!isFootnote && (remaining.length === 0 || /^[A-Z]/.test(remaining))) {
+      // 수학 중심 텍스트에서는 더 보수적으로 문장 분리
+      if (isMathHeavy) {
+        // 수학 텍스트에서는 명확한 문장 종료만 인정
+        // 마침표 뒤에 공백과 대문자가 오고, 그 뒤에 동사가 있어야 함
+        const nextWords = remaining.split(/\s+/).slice(0, 3).join(' ');
+        const hasVerb = /\b(is|are|was|were|have|has|had|do|does|did|can|could|will|would|should|must|may|might|represent|show|indicate|express|denote|mean|use|appear|occur|exist|contain|include)\b/i.test(nextWords);
+        
+        if (!hasVerb && remaining.length > 0) {
+          // 동사가 없으면 문장 분리 안 함 (수학 기호 나열일 가능성)
+          continue;
+        }
+      }
+      
       // 실제 문장 끝
       const sentence = text.substring(currentPos, endPos).trim();
       if (sentence.length > 0) {
@@ -617,7 +780,21 @@ function splitIntoSentences(text) {
   // 남은 텍스트 추가
   const remaining = text.substring(currentPos).trim();
   if (remaining.length > 0) {
-    sentences.push(remaining);
+    // 남은 텍스트가 너무 길면 적절히 분할
+    if (remaining.length > 800 && !isMathHeavy) {
+      // 수학 텍스트가 아니고 800자가 넘는 경우에만 강제 분할
+      const chunks = [];
+      let pos = 0;
+      while (pos < remaining.length) {
+        const nextPos = Math.min(pos + 600, remaining.length);
+        const chunk = remaining.substring(pos, nextPos);
+        chunks.push(chunk);
+        pos = nextPos;
+      }
+      sentences.push(...chunks);
+    } else {
+      sentences.push(remaining);
+    }
   }
   
   // 디버깅: 분리된 문장 출력
@@ -654,8 +831,12 @@ function applyElementTranslation(element, translations, displayMode) {
         
         const translatedSpan = document.createElement('span');
         translatedSpan.className = 'bilingual-translated';
-        // LaTeX 수식이 포함될 수 있으므로 innerHTML 사용
-        translatedSpan.innerHTML = trans.translated;
+        // 번역문을 순수 텍스트로만 표시 (HTML 렌더링 제거)
+        let cleanedTranslation = cleanLatexSpacing(trans.translated);
+        // HTML 태그를 제거하고 순수 텍스트만 추출
+        const plainTextTranslation = htmlToPlainText(cleanedTranslation);
+        
+        translatedSpan.textContent = plainTextTranslation;
         
         container.appendChild(originalSpan);
         container.appendChild(document.createElement('br'));
@@ -667,22 +848,14 @@ function applyElementTranslation(element, translations, displayMode) {
         }
       });
       
-      // LaTeX 렌더러 트리거
-      if (window.MathJax && window.MathJax.typesetPromise) {
-        MathJax.typesetPromise([element]).catch(err => console.log('MathJax 오류:', err));
-      }
-      if (window.renderMathInElement) {  // KaTeX
-        try {
-          renderMathInElement(element);
-        } catch (err) {
-          console.log('KaTeX 오류:', err);
-        }
-      }
+      // 순수 텍스트 모드에서는 LaTeX 렌더링 건너뛰기
+      // LaTeX 렌더러는 필요시에만 호출 (HTML 모드에서)
       break;
       
     case 'tooltip':
-      // 원문 유지하고 툴팁으로 번역 표시
-      element.title = translations.map(t => t.translated).join(' ');
+      // 원문 유지하고 툴팁으로 번역 표시 (순수 텍스트)
+      const tooltipText = translations.map(t => htmlToPlainText(t.translated)).join(' ');
+      element.title = tooltipText;
       element.classList.add('bilingual-tooltip');
       break;
       
@@ -704,8 +877,12 @@ function applyElementTranslation(element, translations, displayMode) {
         
         const translatedSpan = document.createElement('span');
         translatedSpan.className = 'bilingual-translated';
-        // LaTeX 수식이 포함될 수 있으므로 innerHTML 사용
-        translatedSpan.innerHTML = ` (${trans.translated})`;
+        // 번역문을 순수 텍스트로만 표시 (HTML 렌더링 제거)
+        let cleanedTranslation = cleanLatexSpacing(trans.translated);
+        // HTML 태그를 제거하고 순수 텍스트만 추출
+        const plainTextTranslation = htmlToPlainText(cleanedTranslation);
+        
+        translatedSpan.textContent = ` (${plainTextTranslation})`;
         
         container.appendChild(originalSpan);
         container.appendChild(translatedSpan);
@@ -716,17 +893,7 @@ function applyElementTranslation(element, translations, displayMode) {
         }
       });
       
-      // LaTeX 렌더러 트리거
-      if (window.MathJax && window.MathJax.typesetPromise) {
-        MathJax.typesetPromise([element]).catch(err => console.log('MathJax 오류:', err));
-      }
-      if (window.renderMathInElement) {  // KaTeX
-        try {
-          renderMathInElement(element);
-        } catch (err) {
-          console.log('KaTeX 오류:', err);
-        }
-      }
+      // 순수 텍스트 모드에서는 LaTeX 렌더링 건너뛰기
       break;
   }
 }
@@ -786,16 +953,35 @@ async function translateHTMLWithProtection(element, targetLang) {
 
 // LaTeX 수식을 보호하면서 번역하는 함수
 async function translateTextWithLatexProtection(text, targetLang) {
-  // 블록 수식만 보호 (인라인 변수는 번역에 포함시켜서 문맥 유지)
+  // 모든 LaTeX 수식을 보호 (인라인과 블록 모두)
   const latexPatterns = [
     /\$\$[\s\S]+?\$\$/g,          // $$....$$ (여러 줄 수식)
+    /\\\([\s\S]*?\\\)/g,          // \(...\) (인라인 수식)
+    /\\\[[\s\S]*?\\\]/g,          // \[...\] (블록 수식)
     /<math[\s\S]*?<\/math>/gi,   // <math>...</math> (위키피디아 수식)
   ];
   
+  // 그리스 문자 및 수학 기호 보호 패턴 추가
+  const greekProtectionPatterns = [
+    /[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]+/g,  // 유니코드 그리스 문자
+    /(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]*/gi,  // 그리스 문자 이름+기호 조합 (alphaα, betaβ 등)
+    /\b(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)\b/gi,  // 단독 그리스 문자 이름
+  ];
+  
+  // 수학 기호 보호 패턴 추가
+  const mathSymbolPatterns = [
+    /[±×÷√∑∏∫∂∇∆∞≈≠≤≥∈∉⊂⊆⊃⊇∪∩∅∘⊕⊗⊙⟨⟩]/g,  // 수학 기호들
+    /\|[^|]+\|/g,  // 절대값 |x|
+    /[a-zA-Z]+[₀-₉₊₋₌₍₎]+/g,  // 하첨자가 있는 변수들
+    /[a-zA-Z]+[⁰-⁹⁺⁻⁼⁽⁾]+/g,  // 위첨자가 있는 변수들
+  ];
+  
   const latexParts = [];
+  const greekParts = [];
+  const mathParts = [];
   let protectedText = text;
   
-  // 블록 LaTeX 수식들을 플레이스홀더로 교체
+  // 모든 LaTeX 수식들을 플레이스홀더로 교체
   latexPatterns.forEach(pattern => {
     protectedText = protectedText.replace(pattern, (match) => {
       const index = latexParts.length;
@@ -804,12 +990,40 @@ async function translateTextWithLatexProtection(text, targetLang) {
     });
   });
   
-  // LaTeX 블록이 없으면 그냥 번역
-  if (latexParts.length === 0) {
+  // 그리스 문자들도 보호 (긴 나열의 경우)
+  const greekCount = (text.match(/[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]|(?:alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega)[αβγδεζηθικλμνξπρστυφχψωΑΒΓΔΕΖΗΘΙΚΛΜΝΞΠΡΣΤΥΦΧΨΩ]*|alpha|beta|gamma|delta|epsilon|zeta|eta|theta|iota|kappa|lambda|mu|nu|xi|pi|rho|sigma|tau|upsilon|phi|chi|psi|omega/gi) || []).length;
+  
+  // 수학 기호 개수 확인
+  const mathSymbolCount = (text.match(/[±×÷√∑∏∫∂∇∆∞≈≠≤≥∈∉⊂⊆⊃⊇∪∩∅∘⊕⊗⊙⟨⟩]|\|[^|]+\||[a-zA-Z]+[₀-₉₊₋₌₍₎]+|[a-zA-Z]+[⁰-⁹⁺⁻⁼⁽⁾]+/g) || []).length;
+  
+  if (greekCount > 6) {  // 그리스 문자가 6개 이상이면 보호 (이름+기호 조합 고려하여 임계값 낮춤)
+    console.log(`그리스 문자 다수 감지 (${greekCount}개), 보호 적용`);
+    greekProtectionPatterns.forEach(pattern => {
+      protectedText = protectedText.replace(pattern, (match) => {
+        const index = greekParts.length;
+        greekParts.push(match);
+        return `__GREEK_${index}__`;
+      });
+    });
+  }
+  
+  if (mathSymbolCount > 5) {  // 수학 기호가 5개 이상이면 보호
+    console.log(`수학 기호 다수 감지 (${mathSymbolCount}개), 보호 적용`);
+    mathSymbolPatterns.forEach(pattern => {
+      protectedText = protectedText.replace(pattern, (match) => {
+        const index = mathParts.length;
+        mathParts.push(match);
+        return `__MATH_${index}__`;
+      });
+    });
+  }
+  
+  // LaTeX 블록, 그리스 문자, 수학 기호가 없으면 그냥 번역
+  if (latexParts.length === 0 && greekParts.length === 0 && mathParts.length === 0) {
     return await translateText(protectedText, targetLang);
   }
   
-  console.log(`  🔬 LaTeX 블록 ${latexParts.length}개 보호 중...`);
+  console.log(`  🔬 LaTeX 수식 ${latexParts.length}개, 그리스 문자 그룹 ${greekParts.length}개, 수학 기호 그룹 ${mathParts.length}개 보호 중...`);
   
   // 보호된 텍스트 번역
   const translated = await translateText(protectedText, targetLang);
@@ -817,10 +1031,51 @@ async function translateTextWithLatexProtection(text, targetLang) {
   // 플레이스홀더를 원래 LaTeX로 복원
   let restoredText = translated;
   latexParts.forEach((latex, index) => {
-    restoredText = restoredText.replace(`__LATEX_${index}__`, latex);
+    const placeholder = `__LATEX_${index}__`;
+    
+    // 번역기가 플레이스홀더 주변에 공백을 추가할 수 있으므로 이를 고려한 정규식 사용
+    const placeholderRegex = new RegExp(`\\s*__LATEX_${index}__\\s*`, 'g');
+    restoredText = restoredText.replace(placeholderRegex, latex);
+    
+    // 기본 교체도 시도 (안전망)
+    restoredText = restoredText.replace(placeholder, latex);
+    
     // 번역기가 플레이스홀더를 변형했을 경우 대비
-    restoredText = restoredText.replace(new RegExp(`__?LATEX_?${index}__?`, 'gi'), latex);
+    restoredText = restoredText.replace(new RegExp(`\\s*__?LATEX_?${index}__?\\s*`, 'gi'), latex);
   });
+  
+  // 그리스 문자 복원
+  greekParts.forEach((greek, index) => {
+    const placeholder = `__GREEK_${index}__`;
+    
+    // 번역기가 플레이스홀더 주변에 공백을 추가할 수 있으므로 이를 고려한 정규식 사용
+    const placeholderRegex = new RegExp(`\\s*__GREEK_${index}__\\s*`, 'g');
+    restoredText = restoredText.replace(placeholderRegex, greek);
+    
+    // 기본 교체도 시도 (안전망)
+    restoredText = restoredText.replace(placeholder, greek);
+    
+    // 번역기가 플레이스홀더를 변형했을 경우 대비
+    restoredText = restoredText.replace(new RegExp(`\\s*__?GREEK_?${index}__?\\s*`, 'gi'), greek);
+  });
+  
+  // 수학 기호 복원
+  mathParts.forEach((math, index) => {
+    const placeholder = `__MATH_${index}__`;
+    
+    // 번역기가 플레이스홀더 주변에 공백을 추가할 수 있으므로 이를 고려한 정규식 사용
+    const placeholderRegex = new RegExp(`\\s*__MATH_${index}__\\s*`, 'g');
+    restoredText = restoredText.replace(placeholderRegex, math);
+    
+    // 기본 교체도 시도 (안전망)
+    restoredText = restoredText.replace(placeholder, math);
+    
+    // 번역기가 플레이스홀더를 변형했을 경우 대비
+    restoredText = restoredText.replace(new RegExp(`\\s*__?MATH_?${index}__?\\s*`, 'gi'), math);
+  });
+  
+  // LaTeX 수식 주변의 불필요한 공백과 줄바꿈 정리
+  restoredText = cleanLatexSpacing(restoredText);
   
   return restoredText;
 }
@@ -1025,9 +1280,30 @@ async function translateText(text, targetLang) {
 async function translateLongText(text, targetLang) {
   console.log(`긴 텍스트 분할 번역 시작 (${text.length}자)`);
   
+  // LaTeX 수식이 있는 경우 먼저 보호해서 번역
+  const hasLatex = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]+?\$\$|<math[\s\S]*?<\/math>/gi.test(text);
+  if (hasLatex) {
+    console.log('LaTeX 수식 감지, LaTeX 보호 번역 사용');
+    return await translateTextWithLatexProtection(text, targetLang);
+  }
+  
   // 마침표, 세미콜론, 접속사 등으로 분할 (우선순위 순서)
   const chunks = [];
-  const splitPoints = ['. ', '; ', ', and ', ', but ', ', or ', ', which ', ', that ', ', '];
+  const splitPoints = [
+    '. ', 
+    '; ', 
+    ', and ', 
+    ', but ', 
+    ', or ', 
+    ', which ', 
+    ', that ', 
+    ' are ', 
+    ' represent ', 
+    ' used in ', 
+    ' show ', 
+    ' express ', 
+    ', '
+  ];
   const MIN_CHUNK_SIZE = 80;  // 최소 청크 크기
   const MAX_CHUNK_SIZE = 300; // 최대 청크 크기 (Google API 안정성 위해 300으로 제한)
   
@@ -1085,55 +1361,76 @@ async function translateLongText(text, targetLang) {
     const chunk = chunks[i];
     console.log(`청크 ${i + 1}/${chunks.length} 번역 중 (${chunk.length}자): ${chunk.substring(0, 50)}...`);
     
-    // 직접 API 호출 (재귀 방지)
+    // 각 청크에 LaTeX가 포함되어 있는지 확인하고 보호 번역 사용
+    const chunkHasLatex = /\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]|\$\$[\s\S]+?\$\$|<math[\s\S]*?<\/math>/gi.test(chunk);
+    
     let translated = null;
     
-    try {
-      // Google 우선 시도 (가장 안정적)
+    if (chunkHasLatex) {
+      // LaTeX 포함 청크는 보호 번역 사용
+      console.log(`청크 ${i + 1}에 LaTeX 감지, 보호 번역 사용`);
       try {
-        translated = await translateWithGoogle(chunk, targetLang);
+        translated = await translateTextWithLatexProtection(chunk, targetLang);
         if (translated && translated !== chunk) {
-          console.log(`청크 ${i + 1} Google 번역 성공`);
+          console.log(`청크 ${i + 1} LaTeX 보호 번역 성공`);
         }
       } catch (e) {
-        console.log(`청크 ${i + 1} Google 실패:`, e.message);
+        console.log(`청크 ${i + 1} LaTeX 보호 번역 실패:`, e.message);
       }
-      
-      // LibreTranslate 시도
-      if (!translated || translated === chunk) {
+    }
+    
+    // LaTeX가 없거나 보호 번역이 실패한 경우 일반 번역 시도
+    if (!translated || translated === chunk) {
+      try {
+        // Google 우선 시도 (가장 안정적)
         try {
-          translated = await translateWithLibre(chunk, targetLang);
+          translated = await translateWithGoogle(chunk, targetLang);
           if (translated && translated !== chunk) {
-            console.log(`청크 ${i + 1} LibreTranslate 번역 성공`);
+            console.log(`청크 ${i + 1} Google 번역 성공`);
           }
         } catch (e) {
-          console.log(`청크 ${i + 1} LibreTranslate 실패:`, e.message);
+          console.log(`청크 ${i + 1} Google 실패:`, e.message);
         }
-      }
-      
-      // MyMemory 시도 (일일 제한이 있으므로 마지막)
-      if ((!translated || translated === chunk) && chunk.length <= 500) {
-        try {
-          translated = await translateWithMyMemory(chunk, targetLang);
-          if (translated && translated !== chunk) {
-            console.log(`청크 ${i + 1} MyMemory 번역 성공`);
+        
+        // LibreTranslate 시도
+        if (!translated || translated === chunk) {
+          try {
+            translated = await translateWithLibre(chunk, targetLang);
+            if (translated && translated !== chunk) {
+              console.log(`청크 ${i + 1} LibreTranslate 번역 성공`);
+            }
+          } catch (e) {
+            console.log(`청크 ${i + 1} LibreTranslate 실패:`, e.message);
           }
-        } catch (e) {
-          console.log(`청크 ${i + 1} MyMemory 실패:`, e.message);
         }
-      }
-      
-      // 여전히 실패 시 원문 사용
-      if (!translated || translated === chunk) {
-        console.warn(`청크 ${i + 1} 번역 실패, 원문 사용`);
+        
+        // MyMemory 시도 (일일 제한이 있으므로 마지막)
+        if ((!translated || translated === chunk) && chunk.length <= 500) {
+          try {
+            translated = await translateWithMyMemory(chunk, targetLang);
+            if (translated && translated !== chunk) {
+              console.log(`청크 ${i + 1} MyMemory 번역 성공`);
+            }
+          } catch (e) {
+            console.log(`청크 ${i + 1} MyMemory 실패:`, e.message);
+          }
+        }
+        
+        // 여전히 실패 시 원문 사용
+        if (!translated || translated === chunk) {
+          console.warn(`청크 ${i + 1} 번역 실패, 원문 사용`);
+          translatedChunks.push(chunk);
+        } else {
+          translatedChunks.push(translated);
+        }
+        
+      } catch (error) {
+        console.error(`청크 ${i + 1} 번역 오류:`, error);
         translatedChunks.push(chunk);
-      } else {
-        translatedChunks.push(translated);
       }
-      
-    } catch (error) {
-      console.error(`청크 ${i + 1} 번역 오류:`, error);
-      translatedChunks.push(chunk);
+    } else {
+      // LaTeX 보호 번역이 성공한 경우
+      translatedChunks.push(translated);
     }
     
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -1208,8 +1505,21 @@ async function translateWithGoogle(text, targetLang) {
   
   const data = await response.json();
   
-  if (data && data[0] && data[0][0] && data[0][0][0]) {
-    return data[0][0][0];
+  if (data && data[0] && Array.isArray(data[0])) {
+    // Google Translate는 긴 텍스트를 여러 세그먼트로 나누어 반환
+    // 모든 세그먼트를 결합해야 완전한 번역 결과를 얻을 수 있음
+    const segments = [];
+    for (const segment of data[0]) {
+      if (segment && segment[0]) {
+        segments.push(segment[0]);
+      }
+    }
+    
+    if (segments.length > 0) {
+      const fullTranslation = segments.join('');
+      console.log(`Google Translate: ${segments.length}개 세그먼트 결합`);
+      return fullTranslation;
+    }
   }
   
   throw new Error('Google Translate API 응답 형식 오류');
